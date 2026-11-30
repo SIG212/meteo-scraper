@@ -1,591 +1,339 @@
 const axios = require('axios');
-const PDFParser = require("pdf2json");
+const { execSync } = require('child_process');
 const fs = require('fs');
+const path = require('path');
+const os = require('os');
 
-const LABELS = ["Necunoscut", "Scăzut", "Moderat", "Însemnat", "Ridicat", "Foarte ridicat"];
+// ==================== ETICHETE ====================
 
-// Ierarhie: masiv -> grup specific -> grup regional -> fallback la alt masiv
-const MOUNTAINS = {
+const LABELS = {
+    0: "Necunoscut",
+    1: "Redus",
+    2: "Moderat",
+    3: "Însemnat",
+    4: "Mare",
+    5: "Foarte mare"
+};
+
+// ==================== MAP MASIVE → RAPORT ====================
+// Fiecare masiv e listat cu termenii care apar în header-ul raportului
+// (linia cu "ZONE MONTANE VIZATE:" din PDF)
+
+const MASIVE = {
     // === CARPAȚII MERIDIONALI ===
-    fagaras: {
-        searchTerms: ["FĂGĂRAȘ", "FAGARAS"],
-        specificGroup: "fagarasBucegi",
-        regionalGroup: "meridionali",
-        specialHandler: "fagaras"
-    },
-    bucegi: {
-        searchTerms: ["BUCEGI"],
-        specificGroup: "fagarasBucegi",
-        regionalGroup: "meridionali",
-        specialHandler: "bucegi"
-    },
-    piatra_craiului: {
-        searchTerms: ["PIATRA CRAIULUI", "PIATRA-CRAIULUI"],
-        specificGroup: "piatraCraiului",
-        regionalGroup: "meridionali",
-        fallbackTo: "fagaras"
-    },
-    leaota: {
-        searchTerms: ["LEAOTA"],
-        specificGroup: "leaota",
-        regionalGroup: "meridionali",
-        fallbackTo: "bucegi"
-    },
-    iezer_papusa: {
-        searchTerms: ["IEZER", "PĂPUȘA", "PAPUSA"],
-        specificGroup: "iezerPapusa",
-        regionalGroup: "meridionali",
-        fallbackTo: "fagaras"
-    },
-    tarcu: {
-        searchTerms: ["ȚARCU", "TARCU"],
-        specificGroup: "tarcuParang",
-        regionalGroup: "meridionali"
-    },
-    godeanu: {
-        searchTerms: ["GODEANU"],
-        specificGroup: "tarcuParang",
-        regionalGroup: "meridionali",
-        fallbackTo: "tarcu"
-    },
-    parang: {
-        searchTerms: ["PARÂNG", "PARANG"],
-        specificGroup: "tarcuParang",
-        regionalGroup: "meridionali"
-    },
-    sureanu: {
-        searchTerms: ["ȘUREANU", "SUREANU", "SEBEȘ"],
-        specificGroup: "tarcuParang",
-        regionalGroup: "meridionali",
-        fallbackTo: "parang"
-    },
-    retezat: {
-        searchTerms: ["RETEZAT"],
-        specificGroup: "retezat",
-        regionalGroup: "meridionali",
-        fallbackTo: "parang"
-    },
-    cernei: {
-        searchTerms: ["CERNEI", "MEHEDINȚI"],
-        specificGroup: "cernei",
-        regionalGroup: "meridionali",
-        noANMData: true // Nu are date de la ANM
-    },
+    fagaras:        { terms: ["Fagaras", "Făgăraș"], noANMData: false },
+    bucegi:         { terms: ["Bucegi"],              noANMData: false },
+    piatra_craiului:{ terms: ["Piatra Craiului"],     noANMData: false },
+    leaota:         { terms: ["Leaota"],              noANMData: false },
+    iezer_papusa:   { terms: ["Iezer", "Papusa", "Păpușa"], noANMData: false },
+    tarcu:          { terms: ["Tarcu", "Târcu"],      noANMData: false },
+    godeanu:        { terms: ["Godeanu"],             noANMData: false },
+    parang:         { terms: ["Parang", "Parâng"],    noANMData: false },
+    sureanu:        { terms: ["Sureanu", "Șureanu"],  noANMData: false },
+    retezat:        { terms: ["Retezat"],             noANMData: false },
+    cernei:         { terms: [],                      noANMData: true  },
 
     // === CARPAȚII ORIENTALI ===
-    rodnei: {
-        searchTerms: ["RODNEI", "RODNA"],
-        specificGroup: "rodnei",        // ← grup propriu, separat de Călimani
-        regionalGroup: "orientali"
-    },
-    calimani: {
-        searchTerms: ["CĂLIMANI", "CALIMANI"],
-        specificGroup: "rodneiCalimani",
-        regionalGroup: "orientali",
-        fallbackTo: "rodnei"
-    },
-    bistritei: {
-        searchTerms: ["BISTRIȚEI", "BISTRITEI"],
-        specificGroup: "rodneiCalimani",
-        regionalGroup: "orientali",
-        fallbackTo: "calimani"
-    },
-    ceahlau: {
-        searchTerms: ["CEAHLĂU", "CEAHLAU"],
-        specificGroup: "ceahlau",
-        regionalGroup: "orientali",
-        noAltitudeSplit: true
-    },
-    hasmas: {
-        searchTerms: ["HĂȘMAȘ", "HASMAS", "HĂGHIMAȘ", "HAGHIMAS"],
-        specificGroup: "hasmas",
-        regionalGroup: "orientali",
-        fallbackTo: "ceahlau"
-    },
-    ciucas: {
-        searchTerms: ["CIUCAȘ", "CIUCAS"],
-        specificGroup: "ciucas",
-        regionalGroup: "orientali",
-        fallbackTo: "occidentali"
-    },
-    baiului: {
-        searchTerms: ["BAIULUI", "BAIU"],
-        specificGroup: "baiului",
-        regionalGroup: "orientali",
-        fallbackTo: "bucegi"
-    },
-    postavaru: {
-        searchTerms: ["POSTĂVARU", "POSTAVARU"],
-        specificGroup: "postavaru",
-        regionalGroup: "orientali",
-        fallbackTo: "bucegi"
-    },
-    piatra_mare: {
-        searchTerms: ["PIATRA MARE", "PIATRA-MARE"],
-        specificGroup: "piatraMare",
-        regionalGroup: "orientali",
-        fallbackTo: "occidentali"
-    },
-    penteleu: {
-        searchTerms: ["PENTELEU"],
-        specificGroup: "penteleu",
-        regionalGroup: "orientali",
-        fallbackTo: "ciucas"
-    },
-    vrancei: {
-        searchTerms: ["VRANCEI", "VRANCEA"],
-        specificGroup: "vrancei",
-        regionalGroup: "orientali",
-        fallbackTo: "occidentali"
-    },
+    rodnei:         { terms: ["Rodnei", "Rodna"],     noANMData: false },
+    calimani:       { terms: ["Calimani", "Călimani"],noANMData: false },
+    bistritei:      { terms: ["Bistritei", "Bistriței"], noANMData: false },
+    ceahlau:        { terms: ["Ceahlau", "Ceahlău"],  noANMData: false },
+    hasmas:         { terms: ["Hasmas", "Hășmaș", "Haghimas", "Hăghimaș"], noANMData: false },
+    ciucas:         { terms: ["Ciucas", "Ciucaș"],   noANMData: false },
+    baiului:        { terms: ["Baiului"],             noANMData: false },
+    postavaru:      { terms: ["Postavaru", "Postăvaru"], noANMData: false },
+    piatra_mare:    { terms: ["Piatra Mare"],         noANMData: false },
+    penteleu:       { terms: ["Penteleu"],            noANMData: false },
+    vrancei:        { terms: ["Vrancei", "Vrancea"],  noANMData: false },
 
     // === CARPAȚII OCCIDENTALI ===
-    occidentali: {
-        searchTerms: ["OCCIDENTALI"],
-        specificGroup: "occidentali",
-        regionalGroup: "occidentali",
-        noAltitudeSplit: true
-    },
-    apuseni: {
-        searchTerms: ["APUSENI"],
-        specificGroup: "occidentali",
-        regionalGroup: "occidentali",
-        noAltitudeSplit: true,
-        fallbackTo: "occidentali"
-    },
-    vladeasa: {
-        searchTerms: ["VLĂDEASA", "VLADEASA"],
-        specificGroup: "occidentali",
-        regionalGroup: "occidentali",
-        noAltitudeSplit: true,
-        fallbackTo: "occidentali"
-    },
-    bihor: {
-        searchTerms: ["BIHOR", "BIHAR"],
-        specificGroup: "occidentali",
-        regionalGroup: "occidentali",
-        noAltitudeSplit: true,
-        fallbackTo: "occidentali"
-    },
-    muntele_mare: {
-        searchTerms: ["MUNTELE MARE"],
-        specificGroup: "occidentali",
-        regionalGroup: "occidentali",
-        noAltitudeSplit: true,
-        fallbackTo: "occidentali"
-    },
-    gilau: {
-        searchTerms: ["GILĂU", "GILAU"],
-        specificGroup: "occidentali",
-        regionalGroup: "occidentali",
-        noAltitudeSplit: true,
-        fallbackTo: "occidentali"
-    },
-    semenic: {
-        searchTerms: ["SEMENIC"],
-        specificGroup: "semenic",
-        regionalGroup: "occidentali",
-        fallbackTo: "occidentali"   // ← fallback în loc de noANMData
-    }
+    vladeasa:       { terms: ["Vladeasa", "Vlădeasa"], noANMData: false },
+    apuseni:        { terms: ["Apuseni"],             noANMData: false },
+    bihor:          { terms: ["Bihor", "Bihar"],      noANMData: false },
+    muntele_mare:   { terms: ["Muntele Mare"],        noANMData: false },
+    gilau:          { terms: ["Gilau", "Gilău"],      noANMData: false },
+    semenic:        { terms: ["Semenic"],             noANMData: false },
+    occidentali:    { terms: ["Occidentali"],         noANMData: false }
 };
 
-// Grupuri specifice
-const SPECIFIC_GROUPS = {
-    fagarasBucegi: {
-        patterns: [
-            /MUNȚII FĂGĂRAȘ și BUCEGI/i,
-            /FĂGĂRAȘ[\s,\-și]{1,20}BUCEGI/i
-        ],
-        endPatterns: [/CARPAȚII ORIENTALI/i, /MASIVELE RODNEI/i, /ȚARCU/i, /CEAHLĂU/i, /PIATRA CRAIULUI/i]
-    },
-    piatraCraiului: {
-        patterns: [/PIATRA CRAIULUI/i, /PIATRA-CRAIULUI/i],
-        endPatterns: [/CARPAȚII ORIENTALI/i, /FĂGĂRAȘ/i, /BUCEGI/i, /LEAOTA/i]
-    },
-    iezerPapusa: {
-        patterns: [/IEZER[\s\-]+PĂPUȘA/i, /MUNȚII IEZER/i],
-        endPatterns: [/CARPAȚII ORIENTALI/i, /FĂGĂRAȘ/i, /BUCEGI/i]
-    },
-    // ← grup dedicat doar pentru Rodnei (Risc 3 în buletinul curent)
-    rodnei: {
-        patterns: [
-            /MASIVUL RODNEI/i,
-            /MASIVELE RODNEI/i
-        ],
-        endPatterns: [
-            /CARPAȚII MERIDIONALI/i,
-            /CARPAȚII OCCIDENTALI/i,
-            /MASIVELE CĂLIMANI/i,
-            /CĂLIMANI[\s,\-]{1,20}BISTRIȚEI/i,
-            /CEAHLĂU/i
-        ]
-    },
-    // ← grup pentru Călimani-Bistriței (Risc 2 în buletinul curent)
-    rodneiCalimani: {
-        patterns: [
-            /MASIVELE CĂLIMANI[\s\-]+BISTRIȚEI/i,
-            /CĂLIMANI[\s,\-]{1,20}BISTRIȚEI/i
-        ],
-        // endPatterns cu minim 300 chars offset efectiv — nu tăiem înainte de Sub 1800m
-        endPatterns: [/MASIVUL CEAHLĂU/i, /CARPAȚII MERIDIONALI/i, /CARPAȚII OCCIDENTALI/i, /HĂȘMAȘ/i]
-    },
-    ceahlau: {
-        patterns: [/MASIVUL CEAHLĂU/i, /CEAHLĂU\s*RISC/i, /CEAHLĂU\s*$/im],
-        endPatterns: [/CARPAȚII MERIDIONALI/i, /CARPAȚII OCCIDENTALI/i, /ȚARCU/i, /HĂȘMAȘ/i, /RISC\s*\d/i]
-    },
-    hasmas: {
-        patterns: [/HĂȘMAȘ/i, /HĂGHIMAȘ/i],
-        endPatterns: [/CARPAȚII MERIDIONALI/i, /CARPAȚII OCCIDENTALI/i, /CEAHLĂU/i]
-    },
-    ciucas: {
-        patterns: [/CIUCAȘ/i],
-        endPatterns: [/BUCEGI/i, /BAIULUI/i, /CARPAȚII MERIDIONALI/i]
-    },
-    tarcuParang: {
-        patterns: [
-            /MUNȚII ȚARCU[\s,\-]+GODEANU/i,
-            /ȚARCU[\s,\-]+GODEANU[\s,\-]+PARÂNG/i,
-            /PARÂNG[\s,\-]+ȘUREANU/i,
-            /ȚARCU[\s,\-]+GODEANU/i
-        ],
-        endPatterns: [/CARPAȚII OCCIDENTALI/i, /Notă:/i, /PROGNOZA/i, /RETEZAT/i]
-    },
-    retezat: {
-        patterns: [/RETEZAT/i],
-        endPatterns: [/CARPAȚII OCCIDENTALI/i, /ȚARCU/i, /PARÂNG/i, /Notă:/i, /PROGNOZA/i]
-    },
-    occidentali: {
-        patterns: [/CARPAȚII OCCIDENTALI/i],
-        endPatterns: [/PROGNOZA/i, /EVOLUȚIA/i, /Buletin nivometeorologic/i, /Notă:/i]
-    },
-    semenic: {
-        patterns: [/SEMENIC/i],
-        endPatterns: [/CARPAȚII/i, /PROGNOZA/i, /Notă:/i]
-    }
-};
+// ==================== DOWNLOAD & EXTRACT ====================
 
-// Grupuri regionale (fallback când masivul nu e detaliat individual)
-const REGIONAL_GROUPS = {
-    meridionali: {
-        patterns: [
-            /CARPAȚII MERIDIONALI\s*:?\s*RISC/i,
-            /CARPAȚII MERIDIONALI[^:]*?RISC\s*\d/i
-        ],
-        endPatterns: [/CARPAȚII ORIENTALI/i, /CARPAȚII OCCIDENTALI/i, /PROGNOZA/i]
-    },
-    orientali: {
-        patterns: [
-            /CARPAȚII ORIENTALI\s*:?\s*RISC/i,
-            /CARPAȚII ORIENTALI[^:]*?RISC\s*\d/i
-        ],
-        endPatterns: [/CARPAȚII MERIDIONALI/i, /CARPAȚII OCCIDENTALI/i, /PROGNOZA/i]
-    },
-    occidentali: {
-        patterns: [
-            /CARPAȚII OCCIDENTALI\s*:?\s*RISC/i,
-            /CARPAȚII OCCIDENTALI[^:]*?RISC\s*\d/i
-        ],
-        endPatterns: [/PROGNOZA/i, /EVOLUȚIA/i, /Buletin nivometeorologic/i]
-    }
-};
+async function downloadPDF(url) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avalansa-'));
+    const pdfPath = path.join(tmpDir, 'nivologie.pdf');
+    const txtPath = path.join(tmpDir, 'nivologie.txt');
 
-async function downloadAndExtract() {
-    const url = "https://www.meteoromania.ro/Upload-Produse/nivologie/nivologie.pdf";
+    const response = await axios.get(url, {
+        responseType: 'arraybuffer',
+        headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
 
-    try {
-        const response = await axios.get(url, {
-            responseType: 'arraybuffer',
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-            }
-        });
+    fs.writeFileSync(pdfPath, response.data);
 
-        const pdfParser = new PDFParser(this, 1);
+    // Folosim pdftotext cu -layout pentru a păstra structura spațială
+    execSync(`pdftotext -layout "${pdfPath}" "${txtPath}"`);
 
-        pdfParser.on("pdfParser_dataError", err => {
-            console.error("Eroare PDF:", err);
-            process.exit(1);
-        });
+    const text = fs.readFileSync(txtPath, 'utf8');
 
-        pdfParser.on("pdfParser_dataReady", pdfData => {
-            const rawText = decodeURIComponent(pdfParser.getRawTextContent());
-            const rezultate = parseAvalancheRisks(rawText);
+    // Cleanup
+    fs.rmSync(tmpDir, { recursive: true });
 
-            fs.writeFileSync('date_meteo.json', JSON.stringify(rezultate, null, 2));
-            console.log("✓ JSON generat: date_meteo.json");
-            console.log(JSON.stringify(rezultate, null, 2));
-        });
-
-        pdfParser.parseBuffer(response.data);
-    } catch (error) {
-        console.error("Eroare:", error.message);
-        process.exit(1);
-    }
+    return text;
 }
 
-function parseAvalancheRisks(rawText) {
+// ==================== PARSER RAPOARTE ====================
+
+/**
+ * Împarte textul PDF în rapoarte regionale individuale.
+ * Noul format ANM are "RAPORT REGIONAL #N DIN M" ca separator.
+ */
+function splitIntoReports(text) {
+    const reportPattern = /RAPORT REGIONAL\s*#\d+\s*DIN\s*\d+[^\n]*\n([\s\S]*?)(?=RAPORT REGIONAL\s*#\d+|SINTEZĂ METEOROLOGICĂ|SCARA EUROPEANĂ|$)/gi;
+
+    const reports = [];
+    let match;
+
+    while ((match = reportPattern.exec(text)) !== null) {
+        // Luăm și linia de header (zona monetară) care e după "RAPORT REGIONAL"
+        const headerStart = match.index;
+        const headerEnd = match.index + match[0].indexOf('\n') + 1;
+        const headerLine = text.substring(headerStart, headerEnd + 200); // include liniile cu masivele
+        const body = match[1];
+
+        reports.push({
+            header: headerLine,
+            body: body,
+            full: match[0]
+        });
+    }
+
+    return reports;
+}
+
+/**
+ * Extrage masivele listate într-un raport din header-ul său.
+ * Headerul arată ca: "Bucegi   Fagaras" sau "Bistritei, Ceahlau, Calimani   Rodnei   Parang, Sureanu"
+ */
+function getMasiveFromReport(report) {
+    // Luăm primele ~600 chars pentru a prinde headerul complet
+    // (Raport 2 are masive pe o linie lungă datorită layout-ului spațial)
+    const headerSection = report.full.substring(0, 700);
+    const found = [];
+
+    for (const [masivId, config] of Object.entries(MASIVE)) {
+        if (config.noANMData || config.terms.length === 0) continue;
+
+        for (const term of config.terms) {
+            if (headerSection.toLowerCase().includes(term.toLowerCase())) {
+                found.push(masivId);
+                break;
+            }
+        }
+    }
+
+    return found;
+}
+
+/**
+ * Extrage riscul EXCLUSIV din linia de header grafic "Risc MODERAT - peste 1800m"
+ * Nu folosește textul narativ din evaluare (care poate conține alt număr).
+ */
+function extractHeaderRiskExplicit(text) {
+    const match = text.match(/Risc\s+(REDUS|MODERAT|ÎNSEMNAT|MARE|FOARTE\s+MARE)\s*[-–]/i);
+    if (match) return riskTextToNumber(match[1].trim());
+    return 0;
+}
+
+/**
+ * Extrage riscul numeric dintr-o secțiune de text.
+ * Suportă: "Risc MODERAT - peste 1800m", "risc 2", "risc moderat (2)", etc.
+ */
+function extractRiskLevel(text) {
+    // Pattern 1: "Risc MODERAT - peste 2000m" sau "Risc REDUS - 1500m - 1800m"
+    const headerMatch = text.match(/Risc\s+(REDUS|MODERAT|ÎNSEMNAT|MARE|FOARTE MARE)\s*[-–]/i);
+    if (headerMatch) {
+        return riskTextToNumber(headerMatch[1]);
+    }
+
+    // Pattern 2: "risc moderat (2)" sau "risc 2"
+    const inlineMatch = text.match(/risc\s+(?:va fi\s+)?(?:REDUS|MODERAT|ÎNSEMNAT|MARE|FOARTE MARE)?\s*\(?(\d)\)?/i);
+    if (inlineMatch) {
+        return parseInt(inlineMatch[1]);
+    }
+
+    // Pattern 3: text pur fără cifră
+    if (/risc\s+FOARTE\s+MARE/i.test(text)) return 5;
+    if (/risc\s+MARE/i.test(text)) return 4;
+    if (/risc\s+ÎNSEMNAT/i.test(text)) return 3;
+    if (/risc\s+MODERAT/i.test(text)) return 2;
+    if (/risc\s+REDUS/i.test(text)) return 1;
+
+    return 0;
+}
+
+function riskTextToNumber(text) {
+    const map = {
+        'redus': 1,
+        'moderat': 2,
+        'însemnat': 3,
+        'insemnat': 3,
+        'mare': 4,
+        'foarte mare': 5
+    };
+    return map[text.toLowerCase()] || 0;
+}
+
+/**
+ * Extrage altitudinea de referință dintr-un raport.
+ * Ex: "Risc MODERAT - peste 2000m" → { threshold: 2000, type: "peste" }
+ *     "Risc REDUS - 1500m - 1800m" → { threshold: 1500, type: "range", max: 1800 }
+ */
+function extractAltitudeInfo(text) {
+    // "peste 2000m" sau "peste 1800m"
+    const pesteMatch = text.match(/Risc\s+\w+\s*[-–]\s*peste\s*(\d+)m/i);
+    if (pesteMatch) {
+        return { type: 'peste', threshold: parseInt(pesteMatch[1]) };
+    }
+
+    // "1500m - 1800m" (range)
+    const rangeMatch = text.match(/Risc\s+\w+\s*[-–]\s*(\d+)m\s*[-–]\s*(\d+)m/i);
+    if (rangeMatch) {
+        return { type: 'range', min: parseInt(rangeMatch[1]), max: parseInt(rangeMatch[2]) };
+    }
+
+    return { type: 'unknown', threshold: 1800 };
+}
+
+/**
+ * Extrage riscurile peste/sub 1800m dintr-un raport.
+ * Noul format are "La peste 1800 m: ... (risc 2)" și "Sub 1800 m: ..."
+ */
+function extractAltitudeRisks(reportBody) {
+    // Caută secțiunea "EVALUAREA RISCULUI"
+    const evalSection = reportBody.match(/EVALUAREA RISCULUI[\s\S]*?(?=STRUCTURA STRATULUI|$)/i);
+    const evalText = evalSection ? evalSection[0] : reportBody;
+
+    // Extrage risc peste 1800m
+    const peste1800Match = evalText.match(/La\s+peste\s+1[58]00\s*m\s*:([\s\S]*?)(?=Sub\s+1[58]00|$)/i);
+    const sub1800Match = evalText.match(/Sub\s+1[58]00\s*m\s*:([\s\S]*?)(?=La\s+peste|STRUCTURA|$)/i);
+
+    let peste1800 = 0;
+    let sub1800 = 0;
+
+    if (peste1800Match) {
+        peste1800 = extractRiskLevel(peste1800Match[0]) || extractRiskLevel(peste1800Match[1]);
+    }
+    if (sub1800Match) {
+        sub1800 = extractRiskLevel(sub1800Match[0]) || extractRiskLevel(sub1800Match[1]);
+    }
+
+    return { peste1800, sub1800 };
+}
+
+// ==================== PARSER PRINCIPAL ====================
+
+function parseAvalancheRisks(text) {
     const rezultate = {
         ultima_actualizare: new Date().toISOString(),
         sursa: "https://www.meteoromania.ro/Upload-Produse/nivologie/nivologie.pdf",
         date: {}
     };
 
-    const specificCache = {};
-    const regionalCache = {};
+    // Inițializează toate masivele ca negăsite
+    for (const masivId of Object.keys(MASIVE)) {
+        const config = MASIVE[masivId];
 
-    // === PRIMA TRECERE: extrage date directe ===
-    for (const [mountainId, config] of Object.entries(MOUNTAINS)) {
-
-        // Dacă masivul nu are date ANM, pune mesajul special
         if (config.noANMData) {
-            rezultate.date[mountainId] = {
+            rezultate.date[masivId] = {
                 gasit: false,
                 sursa: null,
                 mesaj: "Nu există date de la ANM. Contactați Salvamont local.",
                 peste_1800: risk(0),
                 sub_1800: risk(0)
             };
-            continue;
-        }
-
-        // Încearcă secțiunea specifică
-        let section = null;
-        let sourceType = null;
-
-        if (config.specificGroup) {
-            if (!specificCache.hasOwnProperty(config.specificGroup)) {
-                specificCache[config.specificGroup] = extractGroupSection(
-                    rawText,
-                    SPECIFIC_GROUPS[config.specificGroup]
-                );
-            }
-            section = specificCache[config.specificGroup];
-            if (section) sourceType = 'specific';
-        }
-
-        // Fallback la grup regional
-        if (!section && config.regionalGroup) {
-            if (!regionalCache.hasOwnProperty(config.regionalGroup)) {
-                regionalCache[config.regionalGroup] = extractGroupSection(
-                    rawText,
-                    REGIONAL_GROUPS[config.regionalGroup]
-                );
-            }
-            section = regionalCache[config.regionalGroup];
-            if (section) sourceType = 'regional';
-        }
-
-        // Nu am găsit nimic
-        if (!section) {
-            rezultate.date[mountainId] = {
+        } else {
+            rezultate.date[masivId] = {
                 gasit: false,
                 sursa: null,
                 peste_1800: risk(0),
                 sub_1800: risk(0)
             };
-            continue;
         }
-
-        // Extrage riscurile
-        let riskData;
-
-        if (config.specialHandler === 'bucegi') {
-            riskData = extractBucegiRisks(section);
-        } else if (config.specialHandler === 'fagaras') {
-            riskData = extractFagarasRisks(section);
-        } else if (config.noAltitudeSplit || sourceType === 'regional') {
-            const nivel = extractSingleRisk(section);
-            riskData = {
-                peste_1800: risk(nivel),
-                sub_1800: risk(nivel)
-            };
-        } else {
-            riskData = extractStandardRisks(section);
-        }
-
-        rezultate.date[mountainId] = {
-            gasit: true,
-            sursa: sourceType,
-            ...riskData
-        };
     }
 
-    // === A DOUA TRECERE: aplică fallback-uri ===
-    // Repetă de câteva ori pentru lanțuri de fallback
-    for (let i = 0; i < 3; i++) {
-        for (const [mountainId, config] of Object.entries(MOUNTAINS)) {
-            // Skip dacă are noANMData
-            if (config.noANMData) continue;
+    // Împarte în rapoarte regionale
+    const reports = splitIntoReports(text);
 
-            const data = rezultate.date[mountainId];
+    for (const report of reports) {
+        // Riscul din headerul grafic explicit ("Risc MODERAT - peste 2000m")
+        // Acesta are prioritate față de textul narativ din evaluare
+        const headerRisk = extractHeaderRiskExplicit(report.full.substring(0, 600));
+        const altInfo = extractAltitudeInfo(report.full.substring(0, 600));
 
-            // Dacă nu are date valide și are fallback definit
-            const needsFallback = !data.gasit ||
-                                  data.sursa === null ||
-                                  (data.peste_1800.nivel === 0 && data.sub_1800.nivel === 0);
+        // Riscul sub 1800m din "EVALUAREA RISCULUI" (textul narativ)
+        const { sub1800 } = extractAltitudeRisks(report.body);
 
-            if (needsFallback && config.fallbackTo) {
-                const fallbackData = rezultate.date[config.fallbackTo];
+        // riskPeste = headerul grafic (autoritar)
+        // riskSub = din textul narativ dacă există, altfel 0
+        const riskPeste = headerRisk;
+        let riskSub = sub1800;
 
-                if (fallbackData && fallbackData.gasit && fallbackData.peste_1800.nivel > 0) {
-                    rezultate.date[mountainId] = {
-                        gasit: true,
-                        sursa: `fallback:${config.fallbackTo}`,
-                        peste_1800: { ...fallbackData.peste_1800 },
-                        sub_1800: { ...fallbackData.sub_1800 }
-                    };
-                }
-            }
+        // Raport cu range altitudinal (ex: "1500m-1800m") → riscul e sub 1800
+        if (altInfo.type === 'range') {
+            riskSub = headerRisk;
+        }
+
+        // Atribuie riscul masivelor din acest raport
+        const masiveDinRaport = getMasiveFromReport(report);
+
+        for (const masivId of masiveDinRaport) {
+            if (MASIVE[masivId]?.noANMData) continue;
+
+            rezultate.date[masivId] = {
+                gasit: true,
+                sursa: 'raport_regional',
+                peste_1800: risk(riskPeste),
+                sub_1800: risk(riskSub)
+            };
         }
     }
 
     return rezultate;
 }
 
-// ==================== SECTION EXTRACTORS ====================
-
-function extractGroupSection(text, group) {
-    if (!group || !group.patterns) return null;
-
-    for (const startPattern of group.patterns) {
-        const startMatch = text.match(startPattern);
-        if (!startMatch) continue;
-
-        const startIndex = startMatch.index;
-        const afterStart = text.substring(startIndex);
-
-        // Găsește cel mai apropiat end pattern
-        let endIndex = afterStart.length;
-        for (const endPattern of group.endPatterns || []) {
-            const endMatch = afterStart.match(endPattern);
-            // Minim 200 chars ca să nu tăiem prea devreme (ex: Sub 1800m e după ~300 chars)
-            if (endMatch && endMatch.index < endIndex && endMatch.index > 200) {
-                endIndex = endMatch.index;
-            }
-        }
-
-        return afterStart.substring(0, endIndex);
-    }
-
-    return null;
-}
-
-// ==================== RISK EXTRACTORS ====================
-
-function extractStandardRisks(section) {
-    const peste1800 = extractRiskPeste1800(section) || extractHeaderRisk(section) || risk(0);
-    const sub1800 = extractRiskSub1800(section) || risk(Math.max(0, peste1800.nivel - 1));
-
-    return { peste_1800: peste1800, sub_1800: sub1800 };
-}
-
-function extractFagarasRisks(section) {
-    const peste1800 = extractRiskPeste1800(section) || extractHeaderRisk(section) || risk(3);
-
-    // Făgăraș sub 1800 - doar până la "În masivul Bucegi"
-    const sub1800Match = section.match(/Sub\s*1800\s*m\s*:([\s\S]*?)(?=În masivul Bucegi|$)/i);
-    let sub1800;
-
-    if (sub1800Match) {
-        sub1800 = extractRiskFromFragment(sub1800Match[1]) || peste1800;
-    } else {
-        sub1800 = extractRiskSub1800(section) || peste1800;
-    }
-
-    return { peste_1800: peste1800, sub_1800: sub1800 };
-}
-
-function extractBucegiRisks(section) {
-    const peste1800 = extractRiskPeste1800(section) || extractHeaderRisk(section) || risk(3);
-
-    // Caută explicit "În masivul Bucegi ... risc moderat(2)"
-    const patterns = [
-        /În masivul Bucegi[^.]*?risc\s*(?:moderat|însemnat|ridicat|scăzut)\s*\(?(\d)\)?/i,
-        /Bucegi[^.]*?risc\s*(?:moderat|însemnat|ridicat|scăzut)\s*\(?(\d)\)?/i,
-        /Bucegi[^.]*?\((\d)\)/i
-    ];
-
-    let sub1800 = null;
-    for (const pattern of patterns) {
-        const match = section.match(pattern);
-        if (match) {
-            sub1800 = risk(parseInt(match[1]));
-            break;
-        }
-    }
-
-    // Dacă nu găsim specific pentru Bucegi, verifică generic
-    if (!sub1800) {
-        const genericSub1800 = extractRiskSub1800(section);
-        // Doar dacă NU e explicit pentru Făgăraș
-        if (genericSub1800 && !section.match(/masivului Făgăraș[^.]*unde riscul/i)) {
-            sub1800 = genericSub1800;
-        }
-    }
-
-    return {
-        peste_1800: peste1800,
-        sub_1800: sub1800 || risk(Math.max(1, peste1800.nivel - 1))
-    };
-}
-
-function extractRiskPeste1800(section) {
-    const match = section.match(/(?:La\s+)?peste\s*1800\s*m\s*:([\s\S]*?)(?=Sub\s*1800|$)/i);
-    if (!match) return null;
-    return extractRiskFromFragment(match[1]);
-}
-
-function extractRiskSub1800(section) {
-    const match = section.match(/Sub\s*1800\s*m\s*:([\s\S]*?)(?=RISC|CARPAȚII|Notă:|La\s+peste|MUNȚII|Buletin|$)/i);
-    if (!match) return null;
-    return extractRiskFromFragment(match[1]);
-}
-
-function extractHeaderRisk(section) {
-    const match = section.match(/RISC\s*(\d)\s*-?\s*(?:ÎNSEMNAT|MODERAT|RIDICAT|SCĂZUT|FOARTE)/i);
-    return match ? risk(parseInt(match[1])) : null;
-}
-
-function extractSingleRisk(section) {
-    // Caută în text "risc moderat (2)"
-    const textMatch = section.match(/risc\s*(?:va fi\s*)?(?:moderat|însemnat|ridicat|scăzut)\s*\((\d)\)/i);
-    if (textMatch) return parseInt(textMatch[1]);
-
-    // Caută în header "RISC 2 - MODERAT"
-    const headerMatch = section.match(/RISC\s*(\d)/i);
-    if (headerMatch) return parseInt(headerMatch[1]);
-
-    return 0;
-}
-
-function extractRiskFromFragment(fragment) {
-    if (!fragment) return null;
-
-    // Cu număr explicit
-    let match = fragment.match(/risc\s*(?:va fi\s*)?(?:însemnat|moderat|ridicat|scăzut|foarte\s*ridicat)?\s*\(?(\d)\)?/i);
-    if (match) return risk(parseInt(match[1]));
-
-    // Doar text
-    if (fragment.match(/risc\s*(?:va fi\s*)?foarte\s*ridicat/i)) return risk(5);
-    if (fragment.match(/risc\s*(?:va fi\s*)?ridicat/i)) return risk(4);
-    if (fragment.match(/risc\s*(?:va fi\s*)?însemnat/i)) return risk(3);
-    if (fragment.match(/risc\s*(?:va fi\s*)?moderat/i)) return risk(2);
-    if (fragment.match(/risc\s*(?:va fi\s*)?scăzut/i)) return risk(1);
-
-    return null;
-}
+// ==================== HELPERS ====================
 
 function risk(nivel) {
+    nivel = Math.max(0, Math.min(5, nivel || 0));
     return {
-        nivel: nivel,
+        nivel,
         text: LABELS[nivel] || "Necunoscut"
     };
 }
 
-// ==================== EXPORT PENTRU UTILIZARE CA MODUL ====================
-module.exports = { parseAvalancheRisks, MOUNTAINS, LABELS };
+// ==================== MAIN ====================
 
-// Rulează doar dacă e executat direct
+async function main() {
+    const url = "https://www.meteoromania.ro/Upload-Produse/nivologie/nivologie.pdf";
+
+    console.log("⬇️  Descărcare PDF...");
+    const text = await downloadPDF(url);
+
+    console.log("🔍 Parsare...");
+    const rezultate = parseAvalancheRisks(text);
+
+    fs.writeFileSync('date_meteo.json', JSON.stringify(rezultate, null, 2));
+    console.log("✓ JSON generat: date_meteo.json\n");
+    console.log(JSON.stringify(rezultate, null, 2));
+}
+
+// ==================== EXPORT ====================
+
+module.exports = { parseAvalancheRisks, MASIVE, LABELS };
+
 if (require.main === module) {
-    downloadAndExtract();
+    main().catch(err => {
+        console.error("Eroare:", err.message);
+        process.exit(1);
+    });
 }
